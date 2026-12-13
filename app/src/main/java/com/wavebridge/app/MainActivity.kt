@@ -1,13 +1,16 @@
 package com.wavebridge.app
 
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Intent
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.View
 import android.widget.TextView
@@ -24,14 +27,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val GITHUB_REPO = "chandukr593-rgb/WaveBridge"
+        private const val GOLDWAVE_PKG = "com.goldwave.GoldWave"
     }
 
     private lateinit var statusText: TextView
@@ -41,7 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var versionText: TextView
     private lateinit var btnCheckUpdate: MaterialButton
 
-    private var lastExtractedAudio: File? = null
+    private var lastAudioUri: Uri? = null
     private var pendingApkFile: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,8 +65,8 @@ class MainActivity : AppCompatActivity() {
         versionText.text = "Version v${BuildConfig.VERSION_NAME}"
 
         btnOpenGoldWave.setOnClickListener {
-            lastExtractedAudio?.let { file ->
-                shareDirectToGoldWave(file)
+            lastAudioUri?.let { uri ->
+                openInGoldWave(uri)
             }
         }
 
@@ -110,13 +117,14 @@ class MainActivity : AppCompatActivity() {
     private fun processVideo(videoUri: Uri) {
         progressBar.visibility = View.VISIBLE
         btnOpenGoldWave.visibility = View.GONE
-        statusText.text = "Video se audio nikala ja raha hai..."
+        statusText.text = "Video ko WAV audio mein convert kiya ja raha hai..."
 
         lifecycleScope.launch(Dispatchers.IO) {
             val tempVideo = File(cacheDir, "temp_input_video.mp4")
-            val outputAudio = File(cacheDir, "WaveBridge_${System.currentTimeMillis()}.m4a")
+            val fileName = "WaveBridge_${System.currentTimeMillis()}.wav"
+            val outputWav = File(cacheDir, fileName)
 
-            val result = try {
+            val finalUri: Uri? = try {
                 cacheDir.listFiles()?.forEach {
                     if (it.name.startsWith("WaveBridge_")) it.delete()
                 }
@@ -127,34 +135,73 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                val extracted = extractAudioTrack(tempVideo, outputAudio)
+                val converted = convertVideoToWav(tempVideo, outputWav)
                 tempVideo.delete()
-                extracted
+
+                if (converted && outputWav.exists() && outputWav.length() > 44) {
+                    saveToMusicAndGetUri(outputWav, fileName)
+                        ?: FileProvider.getUriForFile(
+                            this@MainActivity,
+                            "${packageName}.fileprovider",
+                            outputWav
+                        )
+                } else {
+                    null
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
-                false
+                null
             }
 
             withContext(Dispatchers.Main) {
                 progressBar.visibility = View.GONE
-                if (result && outputAudio.exists()) {
-                    lastExtractedAudio = outputAudio
-                    statusText.text = "Audio taiyar hai!"
+                if (finalUri != null) {
+                    lastAudioUri = finalUri
+                    statusText.text = "Audio taiyar hai!\n(Saved: Music/WaveBridge)"
                     btnOpenGoldWave.visibility = View.VISIBLE
 
                     if (switchAutoRedirect.isChecked) {
-                        shareDirectToGoldWave(outputAudio)
+                        openInGoldWave(finalUri)
                     }
                 } else {
-                    statusText.text = "Is video mein audio track nahi mila ya format supported nahi hai."
+                    statusText.text = "Audio convert nahi ho paya. Dubara try karein."
                 }
             }
         }
     }
 
-    private fun extractAudioTrack(inputVideo: File, outputAudio: File): Boolean {
+    private fun saveToMusicAndGetUri(wavFile: File, fileName: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/WaveBridge")
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return null
+
+            contentResolver.openOutputStream(uri)?.use { out ->
+                wavFile.inputStream().use { inp ->
+                    inp.copyTo(out)
+                }
+            }
+
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            uri
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    private fun convertVideoToWav(inputVideo: File, outputWav: File): Boolean {
         val extractor = MediaExtractor()
-        var muxer: MediaMuxer? = null
+        var codec: MediaCodec? = null
+        var fos: FileOutputStream? = null
 
         return try {
             extractor.setDataSource(inputVideo.absolutePath)
@@ -174,78 +221,169 @@ class MainActivity : AppCompatActivity() {
             if (audioTrackIndex == -1 || audioFormat == null) return false
 
             extractor.selectTrack(audioTrackIndex)
-            muxer = MediaMuxer(outputAudio.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val muxerTrackIndex = muxer.addTrack(audioFormat)
-            muxer.start()
+            val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return false
 
-            val bufferSize = if (audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-            } else {
-                256 * 1024
-            }
+            var sampleRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else 44100
 
-            val buffer = ByteBuffer.allocate(bufferSize)
+            var channels = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else 2
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(audioFormat, null, null, 0)
+            codec.start()
+
+            fos = FileOutputStream(outputWav)
+            fos.write(ByteArray(44))
+
             val bufferInfo = MediaCodec.BufferInfo()
+            var sawInputEOS = false
+            var sawOutputEOS = false
+            var totalPcmBytes = 0L
 
-            while (true) {
-                val sampleSize = extractor.readSampleData(buffer, 0)
-                if (sampleSize < 0) break
+            while (!sawOutputEOS) {
+                if (!sawInputEOS) {
+                    val inputIndex = codec.dequeueInputBuffer(10_000)
+                    if (inputIndex >= 0) {
+                        val inputBuffer = codec.getInputBuffer(inputIndex)
+                        if (inputBuffer != null) {
+                            val sampleSize = extractor.readSampleData(inputBuffer, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(
+                                    inputIndex, 0, 0, 0,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                )
+                                sawInputEOS = true
+                            } else {
+                                codec.queueInputBuffer(
+                                    inputIndex, 0, sampleSize,
+                                    extractor.sampleTime, 0
+                                )
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
 
-                bufferInfo.offset = 0
-                bufferInfo.size = sampleSize
-                bufferInfo.presentationTimeUs = extractor.sampleTime
-                bufferInfo.flags = extractor.sampleFlags
-
-                muxer.writeSampleData(muxerTrackIndex, buffer, bufferInfo)
-                extractor.advance()
+                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 10_000)
+                when {
+                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val newFormat = codec.outputFormat
+                        if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channels = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                    }
+                    outputIndex >= 0 -> {
+                        val outputBuffer = codec.getOutputBuffer(outputIndex)
+                        if (bufferInfo.size > 0 && outputBuffer != null) {
+                            outputBuffer.position(bufferInfo.offset)
+                            outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                            val chunk = ByteArray(bufferInfo.size)
+                            outputBuffer.get(chunk)
+                            fos.write(chunk)
+                            totalPcmBytes += chunk.size
+                        }
+                        codec.releaseOutputBuffer(outputIndex, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            sawOutputEOS = true
+                        }
+                    }
+                }
             }
+
+            fos.flush()
+            fos.close()
+            fos = null
+
+            writeWavHeader(outputWav, totalPcmBytes, sampleRate, channels)
             true
         } catch (e: Exception) {
             e.printStackTrace()
             false
         } finally {
-            try {
-                muxer?.stop()
-                muxer?.release()
-            } catch (_: Exception) {}
+            try { fos?.close() } catch (_: Exception) {}
+            try { codec?.stop(); codec?.release() } catch (_: Exception) {}
             extractor.release()
         }
     }
 
-    private fun shareDirectToGoldWave(audioFile: File) {
-        val audioUri = FileProvider.getUriForFile(
-            this,
-            "${packageName}.fileprovider",
-            audioFile
-        )
+    private fun writeWavHeader(wavFile: File, totalAudioLen: Long, sampleRate: Int, channels: Int) {
+        val bitsPerSample = 16
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val blockAlign = (channels * bitsPerSample / 8).toShort()
+        val totalDataLen = totalAudioLen + 36
 
-        val goldWavePackage = "com.goldwave.GoldWave"
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalDataLen.toInt())
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1.toShort())
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(blockAlign)
+            putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(totalAudioLen.toInt())
+        }.array()
 
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "audio/*"
-            putExtra(Intent.EXTRA_STREAM, audioUri)
-            setPackage(goldWavePackage)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        RandomAccessFile(wavFile, "rw").use { raf ->
+            raf.seek(0)
+            raf.write(header)
+        }
+    }
+
+    private fun openInGoldWave(audioUri: Uri) {
+        try {
+            grantUriPermission(GOLDWAVE_PKG, audioUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {}
+
+        val clip = ClipData.newRawUri("Audio", audioUri)
+
+        // 1. Pehle ACTION_VIEW try karein (File sidha GoldWave editor mein kholne ke liye)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(audioUri, "audio/wav")
+            setPackage(GOLDWAVE_PKG)
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(audioUri, "audio/*")
-            setPackage(goldWavePackage)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // 2. Backup ACTION_EDIT
+        val editIntent = Intent(Intent.ACTION_EDIT).apply {
+            setDataAndType(audioUri, "audio/wav")
+            setPackage(GOLDWAVE_PKG)
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        // 3. Backup ACTION_SEND
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "audio/wav"
+            putExtra(Intent.EXTRA_STREAM, audioUri)
+            setPackage(GOLDWAVE_PKG)
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
         when {
-            sendIntent.resolveActivity(packageManager) != null -> startActivity(sendIntent)
             viewIntent.resolveActivity(packageManager) != null -> startActivity(viewIntent)
+            editIntent.resolveActivity(packageManager) != null -> startActivity(editIntent)
+            sendIntent.resolveActivity(packageManager) != null -> startActivity(sendIntent)
             else -> {
-                Toast.makeText(this, "GoldWave direct open nahi hua, Share menu khol rahe hain", Toast.LENGTH_SHORT).show()
                 val chooser = Intent.createChooser(
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = "audio/*"
-                        putExtra(Intent.EXTRA_STREAM, audioUri)
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(audioUri, "audio/wav")
+                        clipData = clip
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     },
-                    "Audio Editor chunein"
+                    "GoldWave chunein"
                 )
                 startActivity(chooser)
             }
