@@ -1,6 +1,5 @@
 package com.wavebridge.app
 
-import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
 import android.media.MediaCodec
@@ -31,22 +30,24 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val GITHUB_REPO = "chandukr593-rgb/WaveBridge"
-        private const val GOLDWAVE_PKG = "com.goldwave.GoldWave"
     }
 
     private lateinit var statusText: TextView
     private lateinit var progressBar: LinearProgressIndicator
-    private lateinit var btnOpenGoldWave: MaterialButton
+    private lateinit var btnPlayAudio: MaterialButton
     private lateinit var switchAutoRedirect: MaterialSwitch
     private lateinit var versionText: TextView
     private lateinit var btnCheckUpdate: MaterialButton
 
-    private var lastProviderUri: Uri? = null
+    private var lastSavedUri: Uri? = null
     private var pendingApkFile: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,25 +56,27 @@ class MainActivity : AppCompatActivity() {
 
         statusText = findViewById(R.id.statusText)
         progressBar = findViewById(R.id.progressBar)
-        btnOpenGoldWave = findViewById(R.id.btnOpenGoldWave)
+        btnPlayAudio = findViewById(R.id.btnOpenGoldWave)
         switchAutoRedirect = findViewById(R.id.switchAutoRedirect)
         versionText = findViewById(R.id.versionText)
         btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
 
+        switchAutoRedirect.visibility = View.GONE
+        btnPlayAudio.text = "Audio Play Karein"
         versionText.text = "Version v${BuildConfig.VERSION_NAME}"
 
-        btnOpenGoldWave.setOnClickListener {
-            lastProviderUri?.let { uri ->
-                openInGoldWave(uri, useSend = false)
+        btnPlayAudio.setOnClickListener {
+            lastSavedUri?.let { uri ->
+                val playIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "audio/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try {
+                    startActivity(playIntent)
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Koi audio player nahi mila", Toast.LENGTH_SHORT).show()
+                }
             }
-        }
-
-        // Long press karne par Share (ACTION_SEND) mode try karega
-        btnOpenGoldWave.setOnLongClickListener {
-            lastProviderUri?.let { uri ->
-                openInGoldWave(uri, useSend = true)
-            }
-            true
         }
 
         btnCheckUpdate.setOnClickListener {
@@ -113,34 +116,33 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (videoUri != null) {
-                processVideoFast(videoUri)
+                convertAndSaveOnly(videoUri)
             } else {
                 statusText.text = "Video file read nahi ho payi!"
             }
         }
     }
 
-    private fun processVideoFast(videoUri: Uri) {
+    private fun convertAndSaveOnly(videoUri: Uri) {
         progressBar.visibility = View.VISIBLE
-        btnOpenGoldWave.visibility = View.GONE
-        statusText.text = "Audio nikala ja raha hai..."
+        btnPlayAudio.visibility = View.GONE
+        statusText.text = "Audio banaya ja raha hai..."
 
         lifecycleScope.launch(Dispatchers.IO) {
-            val fileName = "WaveBridge_${System.currentTimeMillis()}.m4a"
-            val outputAudio = File(cacheDir, fileName)
+            val timeStamp = SimpleDateFormat("ddMMyy_HHmmss", Locale.getDefault()).format(Date())
+            val fileName = "Audio_$timeStamp.m4a"
+            val tempAudio = File(cacheDir, fileName)
             var tempVideo: File? = null
 
             val success = try {
                 cacheDir.listFiles()?.forEach {
-                    if (it.name.startsWith("WaveBridge_")) it.delete()
+                    if (it.name.startsWith("Audio_")) it.delete()
                 }
 
-                // Step 1: Bina video copy kiye direct URI se fast extract try karein
-                val directOk = extractAudioDirect(videoUri, null, outputAudio)
+                val directOk = extractAudioDirect(videoUri, null, tempAudio)
                 if (directOk) {
                     true
                 } else {
-                    // Fallback: agar direct URI blocked ho toh temp copy karke extract karein
                     val temp = File(cacheDir, "temp_input_video.mp4")
                     tempVideo = temp
                     contentResolver.openInputStream(videoUri)?.use { input ->
@@ -148,7 +150,7 @@ class MainActivity : AppCompatActivity() {
                             input.copyTo(output)
                         }
                     }
-                    extractAudioDirect(null, temp, outputAudio)
+                    extractAudioDirect(null, temp, tempAudio)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -157,28 +159,26 @@ class MainActivity : AppCompatActivity() {
                 tempVideo?.delete()
             }
 
-            if (success && outputAudio.exists() && outputAudio.length() > 0) {
-                saveToMusicFolder(outputAudio, fileName)
-                val providerUri = FileProvider.getUriForFile(
-                    this@MainActivity,
-                    "${packageName}.fileprovider",
-                    outputAudio
-                )
-
-                withContext(Dispatchers.Main) {
-                    progressBar.visibility = View.GONE
-                    lastProviderUri = providerUri
-                    statusText.text = "Audio taiyar hai!\nFolder: Music/WaveBridge/$fileName"
-                    btnOpenGoldWave.visibility = View.VISIBLE
-
-                    if (switchAutoRedirect.isChecked) {
-                        openInGoldWave(providerUri, useSend = false)
-                    }
-                }
+            val savedUri: Uri? = if (success && tempAudio.exists() && tempAudio.length() > 0) {
+                saveToMusicFolder(tempAudio, fileName)
+                    ?: FileProvider.getUriForFile(
+                        this@MainActivity,
+                        "${packageName}.fileprovider",
+                        tempAudio
+                    )
             } else {
-                withContext(Dispatchers.Main) {
-                    progressBar.visibility = View.GONE
-                    statusText.text = "Is video mein audio track nahi mila."
+                null
+            }
+
+            withContext(Dispatchers.Main) {
+                progressBar.visibility = View.GONE
+                if (savedUri != null) {
+                    lastSavedUri = savedUri
+                    statusText.text = "Audio Save Ho Gaya! ✅\n\nFile: $fileName\nFolder: Music / WaveBridge"
+                    btnPlayAudio.visibility = View.VISIBLE
+                    Toast.makeText(this@MainActivity, "Music/WaveBridge mein save ho gaya!", Toast.LENGTH_SHORT).show()
+                } else {
+                    statusText.text = "Is video mein audio nahi mila ya convert fail ho gaya."
                 }
             }
         }
@@ -251,69 +251,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveToMusicFolder(audioFile: File, fileName: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        try {
+    private fun saveToMusicFolder(audioFile: File, fileName: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
                 put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/WaveBridge")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
-            val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return null
             contentResolver.openOutputStream(uri)?.use { out ->
                 audioFile.inputStream().use { inp -> inp.copyTo(out) }
             }
             values.clear()
             values.put(MediaStore.Audio.Media.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
+            uri
         } catch (e: Exception) {
             e.printStackTrace()
-        }
-    }
-
-    private fun openInGoldWave(audioUri: Uri, useSend: Boolean) {
-        try {
-            grantUriPermission(GOLDWAVE_PKG, audioUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (_: Exception) {}
-
-        val clip = ClipData.newRawUri("Audio", audioUri)
-        val freshFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            Intent.FLAG_ACTIVITY_NEW_TASK or
-            Intent.FLAG_ACTIVITY_CLEAR_TASK
-
-        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(audioUri, "audio/mp4")
-            setPackage(GOLDWAVE_PKG)
-            clipData = clip
-            addFlags(freshFlags)
-        }
-
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "audio/mp4"
-            putExtra(Intent.EXTRA_STREAM, audioUri)
-            setPackage(GOLDWAVE_PKG)
-            clipData = clip
-            addFlags(freshFlags)
-        }
-
-        val target = if (useSend) sendIntent else viewIntent
-        val fallback = if (useSend) viewIntent else sendIntent
-
-        when {
-            target.resolveActivity(packageManager) != null -> startActivity(target)
-            fallback.resolveActivity(packageManager) != null -> startActivity(fallback)
-            else -> {
-                val chooser = Intent.createChooser(
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(audioUri, "audio/*")
-                        clipData = clip
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    },
-                    "Audio Editor chunein"
-                )
-                startActivity(chooser)
-            }
+            null
         }
     }
 
