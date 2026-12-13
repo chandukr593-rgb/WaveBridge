@@ -22,6 +22,7 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -93,7 +94,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            convertAndSaveOnly(uri)
+            extractAndAskName(uri)
         }
     }
 
@@ -695,7 +696,7 @@ class MainActivity : AppCompatActivity() {
         return (dp * resources.displayMetrics.density).toInt()
     }
 
-    // ================= CAPCUT / GALLERY VIDEO TO FAST M4A (OUTSIDE MUSIC) =================
+    // ================= EXTRACT -> ASK NAME -> SAVE WITH LOCKED DATE, MONTH & TIME (AM/PM) =================
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("video/") == true) {
@@ -707,28 +708,24 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (videoUri != null) {
-                convertAndSaveOnly(videoUri)
+                extractAndAskName(videoUri)
             } else {
                 statusText.text = "Video file read nahi ho payi!"
             }
         }
     }
 
-    private fun convertAndSaveOnly(videoUri: Uri) {
+    private fun extractAndAskName(videoUri: Uri) {
         progressBar.visibility = View.VISIBLE
         btnPlayAudio.visibility = View.GONE
-        statusText.text = "Audio banaya ja raha hai..."
+        statusText.text = "Audio nikala ja raha hai..."
 
         lifecycleScope.launch(Dispatchers.IO) {
-            val timeStamp = SimpleDateFormat("ddMMyy_HHmmss", Locale.getDefault()).format(Date())
-            val fileName = "Audio_$timeStamp.m4a"
-            val tempAudio = File(cacheDir, fileName)
+            val tempAudio = File(cacheDir, "pending_temp_audio.m4a")
             var tempVideo: File? = null
 
             val success = try {
-                cacheDir.listFiles()?.forEach {
-                    if (it.name.startsWith("Audio_")) it.delete()
-                }
+                if (tempAudio.exists()) tempAudio.delete()
 
                 val directOk = extractAudioDirect(videoUri, null, tempAudio)
                 if (directOk) {
@@ -750,34 +747,90 @@ class MainActivity : AppCompatActivity() {
                 tempVideo?.delete()
             }
 
+            withContext(Dispatchers.Main) {
+                progressBar.visibility = View.GONE
+                if (success && tempAudio.exists() && tempAudio.length() > 0) {
+                    showSaveNameDialog(tempAudio)
+                } else {
+                    statusText.text = "Is video mein audio nahi mila ya convert fail ho gaya."
+                }
+            }
+        }
+    }
+
+    private fun showSaveNameDialog(tempAudio: File) {
+        // Automatic locked Date, Month & Hour-Minute AM/PM (e.g. 13-Dec_08-45_PM) - bina saal aur bina second ke
+        val lockedDateTime = SimpleDateFormat("dd-MMM_hh-mm_a", Locale.US).format(Date())
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpToPx(20), dpToPx(12), dpToPx(20), dpToPx(4))
+        }
+
+        val input = EditText(this).apply {
+            hint = "Naam likhein (jaise: Intro)"
+            setSingleLine(true)
+            setText("Audio")
+            selectAll()
+        }
+
+        val infoTv = TextView(this).apply {
+            text = "Last mein Tarikh, Mahina aur Time apne aap judega (ise hata nahi sakte):\n_${lockedDateTime}.m4a"
+            textSize = 12f
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(0, dpToPx(10), 0, 0)
+        }
+
+        container.addView(input)
+        container.addView(infoTv)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Kis Naam Se Save Karein?")
+            .setView(container)
+            .setCancelable(false)
+            .setPositiveButton("Save Karein") { _, _ ->
+                val raw = input.text.toString().trim()
+                val cleanBase = raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "Audio" }
+                val finalFileName = "${cleanBase}_$lockedDateTime.m4a"
+                finalizeSaveAudio(tempAudio, finalFileName)
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                tempAudio.delete()
+                statusText.text = "Save cancel kiya gaya."
+            }
+            .show()
+    }
+
+    private fun finalizeSaveAudio(tempAudio: File, finalFileName: String) {
+        progressBar.visibility = View.VISIBLE
+        statusText.text = "Save kiya ja raha hai..."
+
+        lifecycleScope.launch(Dispatchers.IO) {
             var savedFolderLabel = "Internal Storage / WaveBridge"
-            val savedUri: Uri? = if (success && tempAudio.exists() && tempAudio.length() > 0) {
-                val rootSaved = saveToWaveBridgeFolder(tempAudio, fileName)
-                if (rootSaved != null) {
-                    rootSaved
+            var savedName = finalFileName
+            val savedUri: Uri? = try {
+                val rootResult = saveToWaveBridgeFolder(tempAudio, finalFileName)
+                if (rootResult != null) {
+                    savedName = rootResult.second
+                    rootResult.first
                 } else {
                     savedFolderLabel = "Download / WaveBridge"
-                    saveToDownloadsWaveBridge(tempAudio, fileName)
-                        ?: FileProvider.getUriForFile(
-                            this@MainActivity,
-                            "${packageName}.fileprovider",
-                            tempAudio
-                        )
+                    saveToDownloadsWaveBridge(tempAudio, finalFileName)
                 }
-            } else {
-                null
+            } finally {
+                tempAudio.delete()
             }
 
             withContext(Dispatchers.Main) {
                 progressBar.visibility = View.GONE
                 if (savedUri != null) {
                     lastSavedUri = savedUri
-                    statusText.text = "Audio Save Ho Gaya! ✅\nFile: $fileName\nFolder: $savedFolderLabel"
+                    statusText.text = "Audio Save Ho Gaya! ✅\nFile: $savedName\nFolder: $savedFolderLabel"
                     btnPlayAudio.visibility = View.VISIBLE
                     Toast.makeText(this@MainActivity, "$savedFolderLabel mein save ho gaya!", Toast.LENGTH_SHORT).show()
                     loadSavedFiles()
                 } else {
-                    statusText.text = "Is video mein audio nahi mila ya convert fail ho gaya."
+                    statusText.text = "Save karne mein dikkat aayi!"
                 }
             }
         }
@@ -850,17 +903,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun saveToWaveBridgeFolder(audioFile: File, fileName: String): Uri? {
+    private suspend fun saveToWaveBridgeFolder(audioFile: File, fileName: String): Pair<Uri?, String>? {
         if (!hasFullFileAccess()) return null
         return try {
             @Suppress("DEPRECATION")
             val wbDir = File(Environment.getExternalStorageDirectory(), "WaveBridge")
             if (!wbDir.exists()) wbDir.mkdirs()
-            val destFile = File(wbDir, fileName)
+
+            var destFile = File(wbDir, fileName)
+            if (destFile.exists()) {
+                val base = fileName.removeSuffix(".m4a")
+                var count = 1
+                while (destFile.exists()) {
+                    destFile = File(wbDir, "$base ($count).m4a")
+                    count++
+                }
+            }
+
             audioFile.inputStream().use { inp ->
                 destFile.outputStream().use { out -> inp.copyTo(out) }
             }
-            scanFileAndGetUri(destFile.absolutePath)
+            val uri = scanFileAndGetUri(destFile.absolutePath)
+            Pair(uri, destFile.name)
         } catch (e: Exception) {
             e.printStackTrace()
             null
