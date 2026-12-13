@@ -4,39 +4,62 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#0F172A"
-    android:gravity="center"
     android:orientation="vertical"
-    android:padding="24dp">
+    android:padding="16dp">
 
-    <ImageView
-        android:layout_width="96dp"
-        android:layout_height="96dp"
-        android:contentDescription="@string/app_name"
-        android:src="@mipmap/ic_launcher" />
-
-    <TextView
-        android:layout_width="wrap_content"
+    <!-- Top Header -->
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="@string/app_name"
-        android:textColor="#F8FAFC"
-        android:textSize="26sp"
-        android:textStyle="bold" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:text="CapCut Video → GoldWave Audio"
-        android:textColor="#94A3B8"
-        android:textSize="14sp" />
+        <ImageView
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:contentDescription="@string/app_name"
+            android:src="@mipmap/ic_launcher" />
 
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/app_name"
+                android:textColor="#F8FAFC"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/versionText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="v1.4"
+                android:textColor="#94A3B8"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCheckUpdate"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Check Update"
+            android:textColor="#38BDF8" />
+    </LinearLayout>
+
+    <!-- Status Card -->
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
+        android:layout_marginTop="12dp"
         app:cardBackgroundColor="#1E293B"
-        app:cardCornerRadius="16dp"
+        app:cardCornerRadius="14dp"
         app:strokeColor="#334155"
         app:strokeWidth="1dp">
 
@@ -44,7 +67,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="20dp">
+            android:padding="14dp">
 
             <TextView
                 android:id="@+id/statusText"
@@ -53,63 +76,105 @@
                 android:gravity="center"
                 android:text="CapCut se video share karein..."
                 android:textColor="#E2E8F0"
-                android:textSize="16sp" />
+                android:textSize="14sp" />
 
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/progressBar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="10dp"
                 android:indeterminate="true"
                 android:visibility="gone"
                 app:indicatorColor="#38BDF8"
                 app:trackColor="#334155" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOpenGoldWave"
+                android:id="@+id/btnPlayAudio"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="10dp"
                 android:backgroundTint="#6366F1"
-                android:text="GoldWave mein Open karein"
+                android:text="Audio Play Karein"
                 android:textColor="#FFFFFF"
                 android:visibility="gone" />
-
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
-    <com.google.android.material.materialswitch.MaterialSwitch
-        android:id="@+id/switchAutoRedirect"
-        android:layout_width="wrap_content"
+    <!-- Permission Button (Hidden once granted) -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnGrantAccess"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="20dp"
-        android:checked="true"
-        android:text="Convert hote hi GoldWave auto-open karein"
-        android:textColor="#CBD5E1" />
+        android:layout_marginTop="12dp"
+        android:backgroundTint="#F59E0B"
+        android:text="GoldWave Files Dekhne ke liye Permission ON Karein"
+        android:textColor="#0F172A"
+        android:textStyle="bold"
+        android:visibility="gone" />
 
+    <!-- List Header -->
     <LinearLayout
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
-        android:gravity="center"
+        android:layout_marginTop="14dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/versionText"
-            android:layout_width="wrap_content"
+            android:id="@+id/filesHeaderText"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:text="v1.0"
-            android:textColor="#64748B"
-            android:textSize="13sp" />
+            android:layout_weight="1"
+            android:text="Saved Audio (0)"
+            android:textColor="#F8FAFC"
+            android:textSize="15sp"
+            android:textStyle="bold" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnCheckUpdate"
+            android:id="@+id/btnRefresh"
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:text="Check Update"
-            android:textColor="#38BDF8" />
+            android:minWidth="0dp"
+            android:text="Refresh"
+            android:textColor="#38BDF8"
+            android:textSize="13sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnDeleteAll"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:text="Delete All"
+            android:textColor="#F87171"
+            android:textSize="13sp"
+            android:visibility="gone" />
     </LinearLayout>
+
+    <!-- Files List -->
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="4dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:id="@+id/filesContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <TextView
+        android:id="@+id/emptyListText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:padding="16dp"
+        android:text="Abhi koi WaveBridge ya GoldWave file nahi hai."
+        android:textColor="#64748B"
+        android:textSize="13sp"
+        android:visibility="gone" />
 
 </LinearLayout>
