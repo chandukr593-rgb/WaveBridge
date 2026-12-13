@@ -177,11 +177,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val isShareLaunch = intent?.action == Intent.ACTION_SEND
         handleIncomingIntent(intent)
         updatePermissionButton()
         loadSavedFiles()
 
-        if (intent?.action != Intent.ACTION_SEND) {
+        if (!isShareLaunch) {
             checkForUpdates(manual = false)
         }
     }
@@ -706,6 +707,8 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra(Intent.EXTRA_STREAM)
             }
+            // Dubara trigger na ho isliye intent action clear kar rahe hain
+            setIntent(Intent())
 
             if (videoUri != null) {
                 extractAndAskName(videoUri)
