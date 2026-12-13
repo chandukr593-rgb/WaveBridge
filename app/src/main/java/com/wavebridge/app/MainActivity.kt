@@ -233,7 +233,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ================= SAVED FILES QUERY (SIRF WAVEBRIDGE FOLDER & GOLDWAVE) =================
+    // ================= SAVED FILES QUERY (WAVEBRIDGE + GOLDWAVE .WAV ONLY) =================
 
     private fun migrateOldMusicFolder() {
         if (!hasFullFileAccess()) return
@@ -278,92 +278,7 @@ class MainActivity : AppCompatActivity() {
 
             val itemsMap = LinkedHashMap<String, SavedAudioItem>()
 
-            // 1. GoldWave (goldwave.com) files + Download/WaveBridge fallback
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
-                    val cols = mutableListOf(
-                        MediaStore.MediaColumns._ID,
-                        MediaStore.MediaColumns.DISPLAY_NAME,
-                        MediaStore.MediaColumns.SIZE,
-                        MediaStore.MediaColumns.DATE_ADDED,
-                        MediaStore.MediaColumns.DATA,
-                        MediaStore.MediaColumns.RELATIVE_PATH,
-                        MediaStore.DownloadColumns.DOWNLOAD_URI,
-                        MediaStore.DownloadColumns.REFERER_URI,
-                        MediaStore.MediaColumns.OWNER_PACKAGE_NAME
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        cols.add(MediaStore.MediaColumns.IS_TRASHED)
-                    }
-
-                    contentResolver.query(
-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                        cols.toTypedArray(),
-                        null,
-                        null,
-                        "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-                    )?.use { c ->
-                        val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                        val nameIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                        val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-                        val dateIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
-                        val dataIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
-                        val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
-                        val dlIdx = c.getColumnIndexOrThrow(MediaStore.DownloadColumns.DOWNLOAD_URI)
-                        val refIdx = c.getColumnIndexOrThrow(MediaStore.DownloadColumns.REFERER_URI)
-                        val ownerIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
-                        val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
-                        } else -1
-
-                        while (c.moveToNext()) {
-                            val isTrashed = if (trashIdx >= 0) c.getInt(trashIdx) else 0
-                            if (isTrashed == 1) continue
-
-                            val name = c.getString(nameIdx) ?: continue
-                            if (name.startsWith(".trashed-")) continue
-
-                            val path = c.getString(dataIdx) ?: ""
-                            if (path.isNotEmpty() && !File(path).exists()) continue
-
-                            val relPath = if (relIdx >= 0) (c.getString(relIdx) ?: "") else ""
-                            val dlUri = c.getString(dlIdx) ?: ""
-                            val refUri = c.getString(refIdx) ?: ""
-                            val owner = c.getString(ownerIdx) ?: ""
-
-                            val isGoldWave = dlUri.contains("goldwave", ignoreCase = true) ||
-                                refUri.contains("goldwave", ignoreCase = true) ||
-                                owner.equals("com.goldwave.GoldWave", ignoreCase = true)
-
-                            val isWaveBridge = relPath.contains("WaveBridge", ignoreCase = true) ||
-                                path.contains("/WaveBridge/", ignoreCase = true) ||
-                                owner == packageName
-
-                            if (isGoldWave || isWaveBridge) {
-                                val id = c.getLong(idIdx)
-                                val uri = ContentUris.withAppendedId(
-                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                                    id
-                                )
-                                val key = path.ifEmpty { uri.toString() }
-                                itemsMap[key] = SavedAudioItem(
-                                    id = id,
-                                    uri = uri,
-                                    name = name,
-                                    sizeBytes = c.getLong(sizeIdx),
-                                    dateAdded = c.getLong(dateIdx),
-                                    path = path,
-                                    sourceTag = if (isGoldWave) "GoldWave" else "WaveBridge"
-                                )
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-
-            // 2. Internal Storage / WaveBridge folder (Music ke bahar)
+            // 1. Audio MediaStore: WaveBridge folder files + Download folder ki .wav (GoldWave) files
             try {
                 val cols = mutableListOf(
                     MediaStore.MediaColumns._ID,
@@ -419,31 +334,121 @@ class MainActivity : AppCompatActivity() {
                             path.contains("/WaveBridge/", ignoreCase = true) ||
                             owner == packageName
 
+                        val isDownloadWav = name.endsWith(".wav", ignoreCase = true) &&
+                            (relPath.contains("Download", ignoreCase = true) ||
+                                path.contains("/Download/", ignoreCase = true))
+
                         val isGoldWaveApp = owner.equals("com.goldwave.GoldWave", ignoreCase = true)
 
-                        if (isWaveBridge || isGoldWaveApp) {
+                        if (isWaveBridge || isDownloadWav || isGoldWaveApp) {
                             val id = c.getLong(idIdx)
                             val uri = ContentUris.withAppendedId(
                                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                                 id
                             )
                             val key = path.ifEmpty { uri.toString() }
-                            if (!itemsMap.containsKey(key)) {
-                                itemsMap[key] = SavedAudioItem(
-                                    id = id,
-                                    uri = uri,
-                                    name = name,
-                                    sizeBytes = c.getLong(sizeIdx),
-                                    dateAdded = c.getLong(dateIdx),
-                                    path = path,
-                                    sourceTag = if (isGoldWaveApp) "GoldWave" else "WaveBridge"
-                                )
-                            }
+                            itemsMap[key] = SavedAudioItem(
+                                id = id,
+                                uri = uri,
+                                name = name,
+                                sizeBytes = c.getLong(sizeIdx),
+                                dateAdded = c.getLong(dateIdx),
+                                path = path,
+                                sourceTag = if (isWaveBridge) "WaveBridge" else "GoldWave"
+                            )
                         }
                     }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+            }
+
+            // 2. Downloads MediaStore (Backup check for .wav / goldwave.com / Download/WaveBridge)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    val cols = mutableListOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.SIZE,
+                        MediaStore.MediaColumns.DATE_ADDED,
+                        MediaStore.MediaColumns.DATA,
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        MediaStore.DownloadColumns.DOWNLOAD_URI,
+                        MediaStore.DownloadColumns.REFERER_URI,
+                        MediaStore.MediaColumns.OWNER_PACKAGE_NAME
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        cols.add(MediaStore.MediaColumns.IS_TRASHED)
+                    }
+
+                    contentResolver.query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        cols.toTypedArray(),
+                        null,
+                        null,
+                        "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                    )?.use { c ->
+                        val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                        val nameIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                        val dateIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                        val dataIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+                        val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                        val dlIdx = c.getColumnIndexOrThrow(MediaStore.DownloadColumns.DOWNLOAD_URI)
+                        val refIdx = c.getColumnIndexOrThrow(MediaStore.DownloadColumns.REFERER_URI)
+                        val ownerIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+                        val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                        } else -1
+
+                        while (c.moveToNext()) {
+                            val isTrashed = if (trashIdx >= 0) c.getInt(trashIdx) else 0
+                            if (isTrashed == 1) continue
+
+                            val name = c.getString(nameIdx) ?: continue
+                            if (name.startsWith(".trashed-")) continue
+
+                            val path = c.getString(dataIdx) ?: ""
+                            if (path.isNotEmpty() && !File(path).exists()) continue
+
+                            val relPath = if (relIdx >= 0) (c.getString(relIdx) ?: "") else ""
+                            val dlUri = c.getString(dlIdx) ?: ""
+                            val refUri = c.getString(refIdx) ?: ""
+                            val owner = c.getString(ownerIdx) ?: ""
+
+                            val isGoldWave = name.endsWith(".wav", ignoreCase = true) ||
+                                dlUri.contains("goldwave", ignoreCase = true) ||
+                                refUri.contains("goldwave", ignoreCase = true) ||
+                                owner.equals("com.goldwave.GoldWave", ignoreCase = true)
+
+                            val isWaveBridge = relPath.contains("WaveBridge", ignoreCase = true) ||
+                                path.contains("/WaveBridge/", ignoreCase = true) ||
+                                owner == packageName
+
+                            if (isGoldWave || isWaveBridge) {
+                                val id = c.getLong(idIdx)
+                                val uri = ContentUris.withAppendedId(
+                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    id
+                                )
+                                val key = path.ifEmpty { uri.toString() }
+                                if (!itemsMap.containsKey(key)) {
+                                    itemsMap[key] = SavedAudioItem(
+                                        id = id,
+                                        uri = uri,
+                                        name = name,
+                                        sizeBytes = c.getLong(sizeIdx),
+                                        dateAdded = c.getLong(dateIdx),
+                                        path = path,
+                                        sourceTag = if (isWaveBridge) "WaveBridge" else "GoldWave"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
             }
 
             val sortedList = itemsMap.values.sortedByDescending { it.dateAdded }
