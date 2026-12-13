@@ -39,7 +39,7 @@
                 android:id="@+id/versionText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="v1.4"
+                android:text="v1.5"
                 android:textColor="#94A3B8"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -53,7 +53,7 @@
             android:textColor="#38BDF8" />
     </LinearLayout>
 
-    <!-- Status Card -->
+    <!-- Status & Gallery Picker Card -->
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -74,9 +74,18 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:text="CapCut se video share karein..."
+                android:text="CapCut/Gallery se share karein ya niche se chunein"
                 android:textColor="#E2E8F0"
                 android:textSize="14sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnPickGallery"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:backgroundTint="#0EA5E9"
+                android:text="Gallery se Video Chunein"
+                android:textColor="#FFFFFF" />
 
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/progressBar"
@@ -92,7 +101,7 @@
                 android:id="@+id/btnPlayAudio"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:backgroundTint="#6366F1"
                 android:text="Audio Play Karein"
                 android:textColor="#FFFFFF"
