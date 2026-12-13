@@ -11,6 +11,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -35,6 +37,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -44,6 +47,7 @@ import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 
 class MainActivity : AppCompatActivity() {
 
@@ -62,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     private lateinit var statusText: TextView
+    private lateinit var btnPickGallery: MaterialButton
     private lateinit var progressBar: LinearProgressIndicator
     private lateinit var btnPlayAudio: MaterialButton
     private lateinit var versionText: TextView
@@ -76,6 +81,14 @@ class MainActivity : AppCompatActivity() {
     private var lastSavedUri: Uri? = null
     private var pendingApkFile: File? = null
     private var currentItems: List<SavedAudioItem> = emptyList()
+
+    private val pickGalleryVideoLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            convertAndSaveOnly(uri)
+        }
+    }
 
     private val trashLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -102,6 +115,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
+        btnPickGallery = findViewById(R.id.btnPickGallery)
         progressBar = findViewById(R.id.progressBar)
         btnPlayAudio = findViewById(R.id.btnPlayAudio)
         versionText = findViewById(R.id.versionText)
@@ -114,6 +128,12 @@ class MainActivity : AppCompatActivity() {
         emptyListText = findViewById(R.id.emptyListText)
 
         versionText.text = "Version v${BuildConfig.VERSION_NAME}"
+
+        btnPickGallery.setOnClickListener {
+            pickGalleryVideoLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+            )
+        }
 
         btnPlayAudio.setOnClickListener {
             lastSavedUri?.let { playAudioUri(it) }
@@ -213,13 +233,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ================= SAVED FILES QUERY (SIRF WAVEBRIDGE & GOLDWAVE) =================
+    // ================= SAVED FILES QUERY (SIRF WAVEBRIDGE FOLDER & GOLDWAVE) =================
+
+    private fun migrateOldMusicFolder() {
+        if (!hasFullFileAccess()) return
+        try {
+            @Suppress("DEPRECATION")
+            val oldDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                "WaveBridge"
+            )
+            if (oldDir.exists() && oldDir.isDirectory) {
+                @Suppress("DEPRECATION")
+                val newDir = File(Environment.getExternalStorageDirectory(), "WaveBridge")
+                if (!newDir.exists()) newDir.mkdirs()
+
+                oldDir.listFiles()?.forEach { oldFile ->
+                    if (oldFile.isFile && !oldFile.name.startsWith(".trashed-")) {
+                        val target = File(newDir, oldFile.name)
+                        if (!target.exists()) {
+                            oldFile.copyTo(target, overwrite = false)
+                        }
+                        oldFile.delete()
+                        MediaScannerConnection.scanFile(
+                            this,
+                            arrayOf(oldFile.absolutePath, target.absolutePath),
+                            null,
+                            null
+                        )
+                    }
+                }
+                if (oldDir.listFiles()?.isEmpty() == true) {
+                    oldDir.delete()
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
 
     private fun loadSavedFiles() {
         lifecycleScope.launch(Dispatchers.IO) {
+            migrateOldMusicFolder()
+
             val itemsMap = LinkedHashMap<String, SavedAudioItem>()
 
-            // 1. GoldWave (goldwave.com) files from Downloads
+            // 1. GoldWave (goldwave.com) files + Download/WaveBridge fallback
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
                     val cols = mutableListOf(
@@ -228,6 +287,7 @@ class MainActivity : AppCompatActivity() {
                         MediaStore.MediaColumns.SIZE,
                         MediaStore.MediaColumns.DATE_ADDED,
                         MediaStore.MediaColumns.DATA,
+                        MediaStore.MediaColumns.RELATIVE_PATH,
                         MediaStore.DownloadColumns.DOWNLOAD_URI,
                         MediaStore.DownloadColumns.REFERER_URI,
                         MediaStore.MediaColumns.OWNER_PACKAGE_NAME
@@ -248,6 +308,7 @@ class MainActivity : AppCompatActivity() {
                         val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                         val dateIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
                         val dataIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+                        val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                         val dlIdx = c.getColumnIndexOrThrow(MediaStore.DownloadColumns.DOWNLOAD_URI)
                         val refIdx = c.getColumnIndexOrThrow(MediaStore.DownloadColumns.REFERER_URI)
                         val ownerIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
@@ -265,6 +326,7 @@ class MainActivity : AppCompatActivity() {
                             val path = c.getString(dataIdx) ?: ""
                             if (path.isNotEmpty() && !File(path).exists()) continue
 
+                            val relPath = if (relIdx >= 0) (c.getString(relIdx) ?: "") else ""
                             val dlUri = c.getString(dlIdx) ?: ""
                             val refUri = c.getString(refIdx) ?: ""
                             val owner = c.getString(ownerIdx) ?: ""
@@ -273,7 +335,11 @@ class MainActivity : AppCompatActivity() {
                                 refUri.contains("goldwave", ignoreCase = true) ||
                                 owner.equals("com.goldwave.GoldWave", ignoreCase = true)
 
-                            if (isGoldWave) {
+                            val isWaveBridge = relPath.contains("WaveBridge", ignoreCase = true) ||
+                                path.contains("/WaveBridge/", ignoreCase = true) ||
+                                owner == packageName
+
+                            if (isGoldWave || isWaveBridge) {
                                 val id = c.getLong(idIdx)
                                 val uri = ContentUris.withAppendedId(
                                     MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -287,7 +353,7 @@ class MainActivity : AppCompatActivity() {
                                     sizeBytes = c.getLong(sizeIdx),
                                     dateAdded = c.getLong(dateIdx),
                                     path = path,
-                                    sourceTag = "GoldWave"
+                                    sourceTag = if (isGoldWave) "GoldWave" else "WaveBridge"
                                 )
                             }
                         }
@@ -297,7 +363,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // 2. WaveBridge files from Music/WaveBridge
+            // 2. Internal Storage / WaveBridge folder (Music ke bahar)
             try {
                 val cols = mutableListOf(
                     MediaStore.MediaColumns._ID,
@@ -479,7 +545,6 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Trash karne mein dikkat aayi: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         } else {
-            // Android 10 ya usse purane phone mein Trash API nahi hoti
             lifecycleScope.launch(Dispatchers.IO) {
                 for (item in items) {
                     try {
@@ -499,7 +564,7 @@ class MainActivity : AppCompatActivity() {
         return (dp * resources.displayMetrics.density).toInt()
     }
 
-    // ================= CAPCUT VIDEO TO FAST M4A =================
+    // ================= CAPCUT / GALLERY VIDEO TO FAST M4A (OUTSIDE MUSIC) =================
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("video/") == true) {
@@ -554,13 +619,20 @@ class MainActivity : AppCompatActivity() {
                 tempVideo?.delete()
             }
 
+            var savedFolderLabel = "Internal Storage / WaveBridge"
             val savedUri: Uri? = if (success && tempAudio.exists() && tempAudio.length() > 0) {
-                saveToMusicFolder(tempAudio, fileName)
-                    ?: FileProvider.getUriForFile(
-                        this@MainActivity,
-                        "${packageName}.fileprovider",
-                        tempAudio
-                    )
+                val rootSaved = saveToWaveBridgeFolder(tempAudio, fileName)
+                if (rootSaved != null) {
+                    rootSaved
+                } else {
+                    savedFolderLabel = "Download / WaveBridge"
+                    saveToDownloadsWaveBridge(tempAudio, fileName)
+                        ?: FileProvider.getUriForFile(
+                            this@MainActivity,
+                            "${packageName}.fileprovider",
+                            tempAudio
+                        )
+                }
             } else {
                 null
             }
@@ -569,9 +641,9 @@ class MainActivity : AppCompatActivity() {
                 progressBar.visibility = View.GONE
                 if (savedUri != null) {
                     lastSavedUri = savedUri
-                    statusText.text = "Audio Save Ho Gaya! ✅\nFile: $fileName (Music/WaveBridge)"
+                    statusText.text = "Audio Save Ho Gaya! ✅\nFile: $fileName\nFolder: $savedFolderLabel"
                     btnPlayAudio.visibility = View.VISIBLE
-                    Toast.makeText(this@MainActivity, "Music/WaveBridge mein save ho gaya!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "$savedFolderLabel mein save ho gaya!", Toast.LENGTH_SHORT).show()
                     loadSavedFiles()
                 } else {
                     statusText.text = "Is video mein audio nahi mila ya convert fail ho gaya."
@@ -647,22 +719,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveToMusicFolder(audioFile: File, fileName: String): Uri? {
+    private suspend fun saveToWaveBridgeFolder(audioFile: File, fileName: String): Uri? {
+        if (!hasFullFileAccess()) return null
+        return try {
+            @Suppress("DEPRECATION")
+            val wbDir = File(Environment.getExternalStorageDirectory(), "WaveBridge")
+            if (!wbDir.exists()) wbDir.mkdirs()
+            val destFile = File(wbDir, fileName)
+            audioFile.inputStream().use { inp ->
+                destFile.outputStream().use { out -> inp.copyTo(out) }
+            }
+            scanFileAndGetUri(destFile.absolutePath)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    private suspend fun scanFileAndGetUri(filePath: String): Uri? =
+        suspendCancellableCoroutine { cont ->
+            MediaScannerConnection.scanFile(
+                this,
+                arrayOf(filePath),
+                arrayOf("audio/mp4")
+            ) { _, uri ->
+                if (cont.isActive) cont.resume(uri)
+            }
+        }
+
+    private fun saveToDownloadsWaveBridge(audioFile: File, fileName: String): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return try {
             val values = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
-                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/WaveBridge")
-                put(MediaStore.Audio.Media.IS_PENDING, 1)
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "audio/mp4")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/WaveBridge")
+                put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: return null
             contentResolver.openOutputStream(uri)?.use { out ->
                 audioFile.inputStream().use { inp -> inp.copyTo(out) }
             }
             values.clear()
-            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
             uri
         } catch (e: Exception) {
@@ -776,7 +876,7 @@ class MainActivity : AppCompatActivity() {
 
             withContext(Dispatchers.Main) {
                 progressBar.visibility = View.GONE
-                statusText.text = "CapCut se video share karein..."
+                statusText.text = "CapCut/Gallery se share karein ya niche se chunein"
                 if (success && apkFile.exists()) {
                     installApk(apkFile)
                 } else {
