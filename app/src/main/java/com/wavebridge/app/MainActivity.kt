@@ -1,7 +1,12 @@
 package com.wavebridge.app
 
+import android.Manifest
+import android.app.Activity
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -12,15 +17,21 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.View
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,15 +51,51 @@ class MainActivity : AppCompatActivity() {
         private const val GITHUB_REPO = "chandukr593-rgb/WaveBridge"
     }
 
+    data class SavedAudioItem(
+        val id: Long,
+        val uri: Uri,
+        val name: String,
+        val sizeBytes: Long,
+        val dateAdded: Long,
+        val path: String,
+        val sourceTag: String
+    )
+
     private lateinit var statusText: TextView
     private lateinit var progressBar: LinearProgressIndicator
     private lateinit var btnPlayAudio: MaterialButton
-    private lateinit var switchAutoRedirect: MaterialSwitch
     private lateinit var versionText: TextView
     private lateinit var btnCheckUpdate: MaterialButton
+    private lateinit var btnGrantAccess: MaterialButton
+    private lateinit var filesHeaderText: TextView
+    private lateinit var btnRefresh: MaterialButton
+    private lateinit var btnDeleteAll: MaterialButton
+    private lateinit var filesContainer: LinearLayout
+    private lateinit var emptyListText: TextView
 
     private var lastSavedUri: Uri? = null
     private var pendingApkFile: File? = null
+    private var currentItems: List<SavedAudioItem> = emptyList()
+
+    private val trashLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            Toast.makeText(this, "Recycle Bin (Trash) mein bhej diya gaya!", Toast.LENGTH_SHORT).show()
+            loadSavedFiles()
+        } else {
+            Toast.makeText(this, "Trash cancel kiya gaya.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        updatePermissionButton()
+        if (granted) {
+            loadSavedFiles()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,34 +103,50 @@ class MainActivity : AppCompatActivity() {
 
         statusText = findViewById(R.id.statusText)
         progressBar = findViewById(R.id.progressBar)
-        btnPlayAudio = findViewById(R.id.btnOpenGoldWave)
-        switchAutoRedirect = findViewById(R.id.switchAutoRedirect)
+        btnPlayAudio = findViewById(R.id.btnPlayAudio)
         versionText = findViewById(R.id.versionText)
         btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        btnGrantAccess = findViewById(R.id.btnGrantAccess)
+        filesHeaderText = findViewById(R.id.filesHeaderText)
+        btnRefresh = findViewById(R.id.btnRefresh)
+        btnDeleteAll = findViewById(R.id.btnDeleteAll)
+        filesContainer = findViewById(R.id.filesContainer)
+        emptyListText = findViewById(R.id.emptyListText)
 
-        switchAutoRedirect.visibility = View.GONE
-        btnPlayAudio.text = "Audio Play Karein"
         versionText.text = "Version v${BuildConfig.VERSION_NAME}"
 
         btnPlayAudio.setOnClickListener {
-            lastSavedUri?.let { uri ->
-                val playIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "audio/*")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                try {
-                    startActivity(playIntent)
-                } catch (_: Exception) {
-                    Toast.makeText(this, "Koi audio player nahi mila", Toast.LENGTH_SHORT).show()
-                }
-            }
+            lastSavedUri?.let { playAudioUri(it) }
         }
 
         btnCheckUpdate.setOnClickListener {
             checkForUpdates(manual = true)
         }
 
+        btnGrantAccess.setOnClickListener {
+            requestFileAccess()
+        }
+
+        btnRefresh.setOnClickListener {
+            loadSavedFiles()
+        }
+
+        btnDeleteAll.setOnClickListener {
+            if (currentItems.isNotEmpty()) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Sabhi Files Trash Karein?")
+                    .setMessage("Yeh ${currentItems.size} files aapke File Manager ke Recycle Bin (Trash) mein chali jayengi.")
+                    .setPositiveButton("Trash Karein") { _, _ ->
+                        moveItemsToTrash(currentItems)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+
         handleIncomingIntent(intent)
+        updatePermissionButton()
+        loadSavedFiles()
 
         if (intent?.action != Intent.ACTION_SEND) {
             checkForUpdates(manual = false)
@@ -98,6 +161,8 @@ class MainActivity : AppCompatActivity() {
                 installApk(apk)
             }
         }
+        updatePermissionButton()
+        loadSavedFiles()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -105,6 +170,336 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         handleIncomingIntent(intent)
     }
+
+    private fun hasFullFileAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun updatePermissionButton() {
+        btnGrantAccess.visibility = if (hasFullFileAccess()) View.GONE else View.VISIBLE
+    }
+
+    private fun requestFileAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } else {
+            storagePermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun playAudioUri(uri: Uri) {
+        val playIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "audio/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(playIntent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "Koi audio player nahi mila", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ================= SAVED FILES QUERY (SIRF WAVEBRIDGE & GOLDWAVE) =================
+
+    private fun loadSavedFiles() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val itemsMap = LinkedHashMap<String, SavedAudioItem>()
+
+            // 1. GoldWave (goldwave.com) files from Downloads
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    val cols = mutableListOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.SIZE,
+                        MediaStore.MediaColumns.DATE_ADDED,
+                        MediaStore.MediaColumns.DATA,
+                        MediaStore.DownloadColumns.DOWNLOAD_URI,
+                        MediaStore.DownloadColumns.REFERER_URI,
+                        MediaStore.MediaColumns.OWNER_PACKAGE_NAME
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        cols.add(MediaStore.MediaColumns.IS_TRASHED)
+                    }
+
+                    contentResolver.query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        cols.toTypedArray(),
+                        null,
+                        null,
+                        "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                    )?.use { c ->
+                        val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                        val nameIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                        val dateIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                        val dataIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+                        val dlIdx = c.getColumnIndexOrThrow(MediaStore.DownloadColumns.DOWNLOAD_URI)
+                        val refIdx = c.getColumnIndexOrThrow(MediaStore.DownloadColumns.REFERER_URI)
+                        val ownerIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+                        val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                        } else -1
+
+                        while (c.moveToNext()) {
+                            val isTrashed = if (trashIdx >= 0) c.getInt(trashIdx) else 0
+                            if (isTrashed == 1) continue
+
+                            val name = c.getString(nameIdx) ?: continue
+                            if (name.startsWith(".trashed-")) continue
+
+                            val path = c.getString(dataIdx) ?: ""
+                            if (path.isNotEmpty() && !File(path).exists()) continue
+
+                            val dlUri = c.getString(dlIdx) ?: ""
+                            val refUri = c.getString(refIdx) ?: ""
+                            val owner = c.getString(ownerIdx) ?: ""
+
+                            val isGoldWave = dlUri.contains("goldwave", ignoreCase = true) ||
+                                refUri.contains("goldwave", ignoreCase = true) ||
+                                owner.equals("com.goldwave.GoldWave", ignoreCase = true)
+
+                            if (isGoldWave) {
+                                val id = c.getLong(idIdx)
+                                val uri = ContentUris.withAppendedId(
+                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    id
+                                )
+                                val key = path.ifEmpty { uri.toString() }
+                                itemsMap[key] = SavedAudioItem(
+                                    id = id,
+                                    uri = uri,
+                                    name = name,
+                                    sizeBytes = c.getLong(sizeIdx),
+                                    dateAdded = c.getLong(dateIdx),
+                                    path = path,
+                                    sourceTag = "GoldWave"
+                                )
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+
+            // 2. WaveBridge files from Music/WaveBridge
+            try {
+                val cols = mutableListOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_ADDED,
+                    MediaStore.MediaColumns.DATA
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cols.add(MediaStore.MediaColumns.RELATIVE_PATH)
+                    cols.add(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    cols.add(MediaStore.MediaColumns.IS_TRASHED)
+                }
+
+                contentResolver.query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    cols.toTypedArray(),
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                )?.use { c ->
+                    val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val dateIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                    val dataIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+                    val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    } else -1
+                    val ownerIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        c.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+                    } else -1
+                    val trashIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+                    } else -1
+
+                    while (c.moveToNext()) {
+                        val isTrashed = if (trashIdx >= 0) c.getInt(trashIdx) else 0
+                        if (isTrashed == 1) continue
+
+                        val name = c.getString(nameIdx) ?: continue
+                        if (name.startsWith(".trashed-")) continue
+
+                        val path = c.getString(dataIdx) ?: ""
+                        if (path.isNotEmpty() && !File(path).exists()) continue
+
+                        val relPath = if (relIdx >= 0) (c.getString(relIdx) ?: "") else ""
+                        val owner = if (ownerIdx >= 0) (c.getString(ownerIdx) ?: "") else ""
+
+                        val isWaveBridge = relPath.contains("WaveBridge", ignoreCase = true) ||
+                            path.contains("/WaveBridge/", ignoreCase = true) ||
+                            owner == packageName
+
+                        val isGoldWaveApp = owner.equals("com.goldwave.GoldWave", ignoreCase = true)
+
+                        if (isWaveBridge || isGoldWaveApp) {
+                            val id = c.getLong(idIdx)
+                            val uri = ContentUris.withAppendedId(
+                                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                                id
+                            )
+                            val key = path.ifEmpty { uri.toString() }
+                            if (!itemsMap.containsKey(key)) {
+                                itemsMap[key] = SavedAudioItem(
+                                    id = id,
+                                    uri = uri,
+                                    name = name,
+                                    sizeBytes = c.getLong(sizeIdx),
+                                    dateAdded = c.getLong(dateIdx),
+                                    path = path,
+                                    sourceTag = if (isGoldWaveApp) "GoldWave" else "WaveBridge"
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+
+            val sortedList = itemsMap.values.sortedByDescending { it.dateAdded }
+
+            withContext(Dispatchers.Main) {
+                renderFilesList(sortedList)
+            }
+        }
+    }
+
+    private fun renderFilesList(items: List<SavedAudioItem>) {
+        currentItems = items
+        filesHeaderText.text = "Saved Audio (${items.size})"
+        btnDeleteAll.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
+        emptyListText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        filesContainer.removeAllViews()
+
+        for (item in items) {
+            val card = MaterialCardView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dpToPx(8)
+                }
+                setCardBackgroundColor(Color.parseColor("#1E293B"))
+                radius = dpToPx(12).toFloat()
+                strokeColor = Color.parseColor("#334155")
+                strokeWidth = dpToPx(1)
+                setOnClickListener { playAudioUri(item.uri) }
+            }
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpToPx(14), dpToPx(10), dpToPx(8), dpToPx(10))
+            }
+
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val titleTv = TextView(this).apply {
+                text = item.name
+                setTextColor(Color.parseColor("#F8FAFC"))
+                textSize = 14f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+
+            val sizeMb = String.format(Locale.US, "%.2f MB", item.sizeBytes / (1024.0 * 1024.0))
+            val tagColor = if (item.sourceTag == "GoldWave") "#FACC15" else "#38BDF8"
+            val subTv = TextView(this).apply {
+                text = "$sizeMb • ${item.sourceTag}"
+                setTextColor(Color.parseColor(tagColor))
+                textSize = 12f
+            }
+
+            infoCol.addView(titleTv)
+            infoCol.addView(subTv)
+
+            val deleteBtn = MaterialButton(
+                this,
+                null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle
+            ).apply {
+                text = "Trash"
+                setTextColor(Color.parseColor("#F87171"))
+                strokeColor = android.content.res.ColorStateList.valueOf(Color.parseColor("#7F1D1D"))
+                textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dpToPx(12), dpToPx(4), dpToPx(12), dpToPx(4))
+                setOnClickListener {
+                    moveItemsToTrash(listOf(item))
+                }
+            }
+
+            row.addView(infoCol)
+            row.addView(deleteBtn)
+            card.addView(row)
+            filesContainer.addView(card)
+        }
+    }
+
+    private fun moveItemsToTrash(items: List<SavedAudioItem>) {
+        if (items.isEmpty()) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val uris = items.map { it.uri }
+                val pendingIntent = MediaStore.createTrashRequest(contentResolver, uris, true)
+                trashLauncher.launch(
+                    IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                )
+            } catch (e: Exception) {
+                e.printStackTrace()
+                Toast.makeText(this, "Trash karne mein dikkat aayi: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            // Android 10 ya usse purane phone mein Trash API nahi hoti
+            lifecycleScope.launch(Dispatchers.IO) {
+                for (item in items) {
+                    try {
+                        contentResolver.delete(item.uri, null, null)
+                        if (item.path.isNotEmpty()) File(item.path).delete()
+                    } catch (_: Exception) {}
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Delete ho gaya!", Toast.LENGTH_SHORT).show()
+                    loadSavedFiles()
+                }
+            }
+        }
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return (dp * resources.displayMetrics.density).toInt()
+    }
+
+    // ================= CAPCUT VIDEO TO FAST M4A =================
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("video/") == true) {
@@ -174,9 +569,10 @@ class MainActivity : AppCompatActivity() {
                 progressBar.visibility = View.GONE
                 if (savedUri != null) {
                     lastSavedUri = savedUri
-                    statusText.text = "Audio Save Ho Gaya! ✅\n\nFile: $fileName\nFolder: Music / WaveBridge"
+                    statusText.text = "Audio Save Ho Gaya! ✅\nFile: $fileName (Music/WaveBridge)"
                     btnPlayAudio.visibility = View.VISIBLE
                     Toast.makeText(this@MainActivity, "Music/WaveBridge mein save ho gaya!", Toast.LENGTH_SHORT).show()
+                    loadSavedFiles()
                 } else {
                     statusText.text = "Is video mein audio nahi mila ya convert fail ho gaya."
                 }
@@ -274,6 +670,8 @@ class MainActivity : AppCompatActivity() {
             null
         }
     }
+
+    // ================= AUTO-UPDATE SYSTEM =================
 
     private fun checkForUpdates(manual: Boolean) {
         if (manual) {
