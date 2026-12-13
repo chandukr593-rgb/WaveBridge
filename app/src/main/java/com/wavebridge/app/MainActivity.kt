@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -73,6 +74,11 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
     private lateinit var btnPickGallery: MaterialButton
+    private lateinit var saveNameSection: LinearLayout
+    private lateinit var etFileName: EditText
+    private lateinit var tvLockedSuffix: TextView
+    private lateinit var btnSaveAudio: MaterialButton
+    private lateinit var btnCancelSave: MaterialButton
     private lateinit var progressBar: LinearProgressIndicator
     private lateinit var btnPlayAudio: MaterialButton
     private lateinit var versionText: TextView
@@ -86,6 +92,8 @@ class MainActivity : AppCompatActivity() {
 
     private var lastSavedUri: Uri? = null
     private var pendingApkFile: File? = null
+    private var pendingTempAudio: File? = null
+    private var pendingLockedDateTime: String = ""
     private var currentItems: List<SavedAudioItem> = emptyList()
 
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
@@ -94,7 +102,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            extractAndAskName(uri)
+            extractAndShowSaveLine(uri)
         }
     }
 
@@ -124,6 +132,11 @@ class MainActivity : AppCompatActivity() {
 
         statusText = findViewById(R.id.statusText)
         btnPickGallery = findViewById(R.id.btnPickGallery)
+        saveNameSection = findViewById(R.id.saveNameSection)
+        etFileName = findViewById(R.id.etFileName)
+        tvLockedSuffix = findViewById(R.id.tvLockedSuffix)
+        btnSaveAudio = findViewById(R.id.btnSaveAudio)
+        btnCancelSave = findViewById(R.id.btnCancelSave)
         progressBar = findViewById(R.id.progressBar)
         btnPlayAudio = findViewById(R.id.btnPlayAudio)
         versionText = findViewById(R.id.versionText)
@@ -141,6 +154,24 @@ class MainActivity : AppCompatActivity() {
             pickGalleryVideoLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
             )
+        }
+
+        btnSaveAudio.setOnClickListener {
+            val temp = pendingTempAudio
+            if (temp != null && temp.exists()) {
+                val raw = etFileName.text.toString().trim()
+                val cleanBase = raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "Audio" }
+                val finalFileName = "${cleanBase}_$pendingLockedDateTime.m4a"
+                finalizeSaveAudio(temp, finalFileName)
+            }
+        }
+
+        btnCancelSave.setOnClickListener {
+            pendingTempAudio?.delete()
+            pendingTempAudio = null
+            saveNameSection.visibility = View.GONE
+            btnPickGallery.visibility = View.VISIBLE
+            statusText.text = "Save cancel kiya gaya."
         }
 
         btnPlayAudio.setOnClickListener {
@@ -288,7 +319,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ================= SAVED FILES QUERY (SIRF LAST 4 DAYS + HIDE/UNHIDE) =================
+    // ================= SAVED FILES QUERY (WAVEBRIDGE + GOLDWAVE .WAV & .M4A, LAST 4 DAYS) =================
 
     private fun isWithinLastFourDays(path: String, dateAddedSec: Long, cutoffMs: Long): Boolean {
         val fileTimeMs = if (path.isNotEmpty()) {
@@ -298,6 +329,11 @@ class MainActivity : AppCompatActivity() {
             dateAddedSec * 1000L
         }
         return fileTimeMs >= cutoffMs
+    }
+
+    private fun isGoldWaveDownloadAudio(name: String): Boolean {
+        return name.endsWith(".wav", ignoreCase = true) ||
+            name.endsWith(".m4a", ignoreCase = true)
     }
 
     private fun migrateOldMusicFolder() {
@@ -345,7 +381,7 @@ class MainActivity : AppCompatActivity() {
             val cutoffMs = System.currentTimeMillis() - FOUR_DAYS_MILLIS
             val hiddenKeys = getHiddenKeys()
 
-            // 1. Audio MediaStore: WaveBridge folder files + Download folder ki .wav (GoldWave) files (Last 4 Days)
+            // 1. Audio MediaStore: WaveBridge folder + Download folder ki .wav/.m4a (Last 4 Days)
             try {
                 val cols = mutableListOf(
                     MediaStore.MediaColumns._ID,
@@ -404,13 +440,13 @@ class MainActivity : AppCompatActivity() {
                             path.contains("/WaveBridge/", ignoreCase = true) ||
                             owner == packageName
 
-                        val isDownloadWav = name.endsWith(".wav", ignoreCase = true) &&
+                        val isDownloadAudio = isGoldWaveDownloadAudio(name) &&
                             (relPath.contains("Download", ignoreCase = true) ||
                                 path.contains("/Download/", ignoreCase = true))
 
                         val isGoldWaveApp = owner.equals("com.goldwave.GoldWave", ignoreCase = true)
 
-                        if (isWaveBridge || isDownloadWav || isGoldWaveApp) {
+                        if (isWaveBridge || isDownloadAudio || isGoldWaveApp) {
                             val id = c.getLong(idIdx)
                             val uri = ContentUris.withAppendedId(
                                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -492,7 +528,7 @@ class MainActivity : AppCompatActivity() {
                             val refUri = c.getString(refIdx) ?: ""
                             val owner = c.getString(ownerIdx) ?: ""
 
-                            val isGoldWave = name.endsWith(".wav", ignoreCase = true) ||
+                            val isGoldWave = isGoldWaveDownloadAudio(name) ||
                                 dlUri.contains("goldwave", ignoreCase = true) ||
                                 refUri.contains("goldwave", ignoreCase = true) ||
                                 owner.equals("com.goldwave.GoldWave", ignoreCase = true)
@@ -523,6 +559,56 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 }
                             }
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+
+            // 3. Direct Folder Scan (Chrome ke turant download kiye hue .m4a/.wav & WaveBridge folder ke liye)
+            if (hasFullFileAccess()) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    @Suppress("DEPRECATION")
+                    val wbDir = File(Environment.getExternalStorageDirectory(), "WaveBridge")
+
+                    val scanDirs = listOf(Pair(wbDir, "WaveBridge"), Pair(dlDir, "GoldWave"))
+                    for ((dir, tag) in scanDirs) {
+                        if (!dir.exists() || !dir.isDirectory) continue
+                        dir.listFiles()?.forEach { f ->
+                            if (!f.isFile || f.name.startsWith(".trashed-")) return@forEach
+                            if (f.lastModified() < cutoffMs) return@forEach
+
+                            val validFile = if (tag == "WaveBridge") {
+                                f.name.endsWith(".m4a", true) || f.name.endsWith(".wav", true) || f.name.endsWith(".mp3", true)
+                            } else {
+                                isGoldWaveDownloadAudio(f.name)
+                            }
+                            if (!validFile) return@forEach
+
+                            val key = f.absolutePath
+                            if (hiddenKeys.contains(key) || itemsMap.containsKey(key)) return@forEach
+
+                            val scannedUri = withTimeoutOrNull(1500) {
+                                scanFileAndGetUri(f.absolutePath)
+                            }
+                            val finalUri = scannedUri ?: FileProvider.getUriForFile(
+                                this@MainActivity,
+                                "${packageName}.fileprovider",
+                                f
+                            )
+                            itemsMap[key] = SavedAudioItem(
+                                key = key,
+                                id = 0L,
+                                uri = finalUri,
+                                name = f.name,
+                                sizeBytes = f.length(),
+                                dateAdded = f.lastModified() / 1000L,
+                                path = f.absolutePath,
+                                sourceTag = tag
+                            )
                         }
                     }
                 } catch (e: Exception) {
@@ -697,7 +783,7 @@ class MainActivity : AppCompatActivity() {
         return (dp * resources.displayMetrics.density).toInt()
     }
 
-    // ================= EXTRACT -> ASK NAME -> SAVE WITH LOCKED DATE, MONTH & TIME (AM/PM) =================
+    // ================= EXTRACT -> INLINE 1-LINE NAME BOX -> SAVE =================
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("video/") == true) {
@@ -707,20 +793,20 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra(Intent.EXTRA_STREAM)
             }
-            // Dubara trigger na ho isliye intent action clear kar rahe hain
             setIntent(Intent())
 
             if (videoUri != null) {
-                extractAndAskName(videoUri)
+                extractAndShowSaveLine(videoUri)
             } else {
                 statusText.text = "Video file read nahi ho payi!"
             }
         }
     }
 
-    private fun extractAndAskName(videoUri: Uri) {
+    private fun extractAndShowSaveLine(videoUri: Uri) {
         progressBar.visibility = View.VISIBLE
         btnPlayAudio.visibility = View.GONE
+        saveNameSection.visibility = View.GONE
         statusText.text = "Audio nikala ja raha hai..."
 
         lifecycleScope.launch(Dispatchers.IO) {
@@ -753,7 +839,15 @@ class MainActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) {
                 progressBar.visibility = View.GONE
                 if (success && tempAudio.exists() && tempAudio.length() > 0) {
-                    showSaveNameDialog(tempAudio)
+                    pendingTempAudio = tempAudio
+                    pendingLockedDateTime = SimpleDateFormat("dd-MMM_hh-mm_a", Locale.US).format(Date())
+
+                    statusText.text = "Naam badalna ho toh badlein, warna Save dabayein:"
+                    etFileName.setText("Audio")
+                    etFileName.setSelection(etFileName.text.length)
+                    tvLockedSuffix.text = "Last mein apne aap judega: _${pendingLockedDateTime}.m4a"
+                    btnPickGallery.visibility = View.GONE
+                    saveNameSection.visibility = View.VISIBLE
                 } else {
                     statusText.text = "Is video mein audio nahi mila ya convert fail ho gaya."
                 }
@@ -761,50 +855,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showSaveNameDialog(tempAudio: File) {
-        // Automatic locked Date, Month & Hour-Minute AM/PM (e.g. 13-Dec_08-45_PM) - bina saal aur bina second ke
-        val lockedDateTime = SimpleDateFormat("dd-MMM_hh-mm_a", Locale.US).format(Date())
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpToPx(20), dpToPx(12), dpToPx(20), dpToPx(4))
-        }
-
-        val input = EditText(this).apply {
-            hint = "Naam likhein (jaise: Intro)"
-            setSingleLine(true)
-            setText("Audio")
-            selectAll()
-        }
-
-        val infoTv = TextView(this).apply {
-            text = "Last mein Tarikh, Mahina aur Time apne aap judega (ise hata nahi sakte):\n_${lockedDateTime}.m4a"
-            textSize = 12f
-            setTextColor(Color.parseColor("#38BDF8"))
-            setPadding(0, dpToPx(10), 0, 0)
-        }
-
-        container.addView(input)
-        container.addView(infoTv)
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Kis Naam Se Save Karein?")
-            .setView(container)
-            .setCancelable(false)
-            .setPositiveButton("Save Karein") { _, _ ->
-                val raw = input.text.toString().trim()
-                val cleanBase = raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "Audio" }
-                val finalFileName = "${cleanBase}_$lockedDateTime.m4a"
-                finalizeSaveAudio(tempAudio, finalFileName)
-            }
-            .setNegativeButton("Cancel") { _, _ ->
-                tempAudio.delete()
-                statusText.text = "Save cancel kiya gaya."
-            }
-            .show()
-    }
-
     private fun finalizeSaveAudio(tempAudio: File, finalFileName: String) {
+        saveNameSection.visibility = View.GONE
         progressBar.visibility = View.VISIBLE
         statusText.text = "Save kiya ja raha hai..."
 
@@ -822,10 +874,12 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 tempAudio.delete()
+                pendingTempAudio = null
             }
 
             withContext(Dispatchers.Main) {
                 progressBar.visibility = View.GONE
+                btnPickGallery.visibility = View.VISIBLE
                 if (savedUri != null) {
                     lastSavedUri = savedUri
                     statusText.text = "Audio Save Ho Gaya! ✅\nFile: $savedName\nFolder: $savedFolderLabel"
