@@ -6,6 +6,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -53,9 +54,13 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val GITHUB_REPO = "chandukr593-rgb/WaveBridge"
+        private const val FOUR_DAYS_MILLIS = 4L * 24L * 60L * 60L * 1000L
+        private const val PREFS_NAME = "wavebridge_prefs"
+        private const val KEY_HIDDEN = "hidden_keys"
     }
 
     data class SavedAudioItem(
+        val key: String,
         val id: Long,
         val uri: Uri,
         val name: String,
@@ -81,6 +86,8 @@ class MainActivity : AppCompatActivity() {
     private var lastSavedUri: Uri? = null
     private var pendingApkFile: File? = null
     private var currentItems: List<SavedAudioItem> = emptyList()
+
+    private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
 
     private val pickGalleryVideoLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -151,6 +158,11 @@ class MainActivity : AppCompatActivity() {
             loadSavedFiles()
         }
 
+        btnRefresh.setOnLongClickListener {
+            showUnhideDialog()
+            true
+        }
+
         btnDeleteAll.setOnClickListener {
             if (currentItems.isNotEmpty()) {
                 MaterialAlertDialogBuilder(this)
@@ -189,6 +201,47 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun getHiddenKeys(): Set<String> {
+        return prefs.getStringSet(KEY_HIDDEN, emptySet()) ?: emptySet()
+    }
+
+    private fun hideItem(item: SavedAudioItem) {
+        val updated = HashSet(getHiddenKeys())
+        updated.add(item.key)
+        prefs.edit().putStringSet(KEY_HIDDEN, updated).apply()
+        Toast.makeText(this, "Hide ho gaya (phone se delete nahi hua)", Toast.LENGTH_SHORT).show()
+        loadSavedFiles()
+    }
+
+    private fun showUnhideDialog() {
+        val hiddenList = getHiddenKeys().toList()
+        if (hiddenList.isEmpty()) {
+            Toast.makeText(this, "Koi hidden file nahi hai", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val names = hiddenList.map { key ->
+            if (key.startsWith("/")) File(key).name else key
+        }.toTypedArray()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Hidden Files (Tap karke Unhide karein)")
+            .setItems(names) { _, index ->
+                val updated = HashSet(getHiddenKeys())
+                updated.remove(hiddenList[index])
+                prefs.edit().putStringSet(KEY_HIDDEN, updated).apply()
+                Toast.makeText(this, "${names[index]} unhide ho gaya!", Toast.LENGTH_SHORT).show()
+                loadSavedFiles()
+            }
+            .setPositiveButton("Unhide All") { _, _ ->
+                prefs.edit().remove(KEY_HIDDEN).apply()
+                Toast.makeText(this, "Saari files unhide ho gayi!", Toast.LENGTH_SHORT).show()
+                loadSavedFiles()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun hasFullFileAccess(): Boolean {
@@ -233,7 +286,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ================= SAVED FILES QUERY (WAVEBRIDGE + GOLDWAVE .WAV ONLY) =================
+    // ================= SAVED FILES QUERY (SIRF LAST 4 DAYS + HIDE/UNHIDE) =================
+
+    private fun isWithinLastFourDays(path: String, dateAddedSec: Long, cutoffMs: Long): Boolean {
+        val fileTimeMs = if (path.isNotEmpty()) {
+            val lm = File(path).lastModified()
+            if (lm > 0L) lm else (dateAddedSec * 1000L)
+        } else {
+            dateAddedSec * 1000L
+        }
+        return fileTimeMs >= cutoffMs
+    }
 
     private fun migrateOldMusicFolder() {
         if (!hasFullFileAccess()) return
@@ -277,8 +340,10 @@ class MainActivity : AppCompatActivity() {
             migrateOldMusicFolder()
 
             val itemsMap = LinkedHashMap<String, SavedAudioItem>()
+            val cutoffMs = System.currentTimeMillis() - FOUR_DAYS_MILLIS
+            val hiddenKeys = getHiddenKeys()
 
-            // 1. Audio MediaStore: WaveBridge folder files + Download folder ki .wav (GoldWave) files
+            // 1. Audio MediaStore: WaveBridge folder files + Download folder ki .wav (GoldWave) files (Last 4 Days)
             try {
                 val cols = mutableListOf(
                     MediaStore.MediaColumns._ID,
@@ -327,6 +392,9 @@ class MainActivity : AppCompatActivity() {
                         val path = c.getString(dataIdx) ?: ""
                         if (path.isNotEmpty() && !File(path).exists()) continue
 
+                        val dateAdded = c.getLong(dateIdx)
+                        if (!isWithinLastFourDays(path, dateAdded, cutoffMs)) continue
+
                         val relPath = if (relIdx >= 0) (c.getString(relIdx) ?: "") else ""
                         val owner = if (ownerIdx >= 0) (c.getString(ownerIdx) ?: "") else ""
 
@@ -347,12 +415,15 @@ class MainActivity : AppCompatActivity() {
                                 id
                             )
                             val key = path.ifEmpty { uri.toString() }
+                            if (hiddenKeys.contains(key)) continue
+
                             itemsMap[key] = SavedAudioItem(
+                                key = key,
                                 id = id,
                                 uri = uri,
                                 name = name,
                                 sizeBytes = c.getLong(sizeIdx),
-                                dateAdded = c.getLong(dateIdx),
+                                dateAdded = dateAdded,
                                 path = path,
                                 sourceTag = if (isWaveBridge) "WaveBridge" else "GoldWave"
                             )
@@ -363,7 +434,7 @@ class MainActivity : AppCompatActivity() {
                 e.printStackTrace()
             }
 
-            // 2. Downloads MediaStore (Backup check for .wav / goldwave.com / Download/WaveBridge)
+            // 2. Downloads MediaStore (Last 4 Days)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
                     val cols = mutableListOf(
@@ -411,6 +482,9 @@ class MainActivity : AppCompatActivity() {
                             val path = c.getString(dataIdx) ?: ""
                             if (path.isNotEmpty() && !File(path).exists()) continue
 
+                            val dateAdded = c.getLong(dateIdx)
+                            if (!isWithinLastFourDays(path, dateAdded, cutoffMs)) continue
+
                             val relPath = if (relIdx >= 0) (c.getString(relIdx) ?: "") else ""
                             val dlUri = c.getString(dlIdx) ?: ""
                             val refUri = c.getString(refIdx) ?: ""
@@ -432,13 +506,16 @@ class MainActivity : AppCompatActivity() {
                                     id
                                 )
                                 val key = path.ifEmpty { uri.toString() }
+                                if (hiddenKeys.contains(key)) continue
+
                                 if (!itemsMap.containsKey(key)) {
                                     itemsMap[key] = SavedAudioItem(
+                                        key = key,
                                         id = id,
                                         uri = uri,
                                         name = name,
                                         sizeBytes = c.getLong(sizeIdx),
-                                        dateAdded = c.getLong(dateIdx),
+                                        dateAdded = dateAdded,
                                         path = path,
                                         sourceTag = if (isWaveBridge) "WaveBridge" else "GoldWave"
                                     )
@@ -454,14 +531,14 @@ class MainActivity : AppCompatActivity() {
             val sortedList = itemsMap.values.sortedByDescending { it.dateAdded }
 
             withContext(Dispatchers.Main) {
-                renderFilesList(sortedList)
+                renderFilesList(sortedList, hiddenKeys.size)
             }
         }
     }
 
-    private fun renderFilesList(items: List<SavedAudioItem>) {
+    private fun renderFilesList(items: List<SavedAudioItem>, hiddenCount: Int) {
         currentItems = items
-        filesHeaderText.text = "Saved Audio (${items.size})"
+        filesHeaderText.text = "Last 4 Days (${items.size})"
         btnDeleteAll.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
         emptyListText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         filesContainer.removeAllViews()
@@ -484,12 +561,14 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dpToPx(14), dpToPx(10), dpToPx(8), dpToPx(10))
+                setPadding(dpToPx(12), dpToPx(10), dpToPx(8), dpToPx(10))
             }
 
             val infoCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dpToPx(6)
+                }
             }
 
             val titleTv = TextView(this).apply {
@@ -511,6 +590,23 @@ class MainActivity : AppCompatActivity() {
             infoCol.addView(titleTv)
             infoCol.addView(subTv)
 
+            val hideBtn = MaterialButton(
+                this,
+                null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle
+            ).apply {
+                text = "Hide"
+                setTextColor(Color.parseColor("#94A3B8"))
+                strokeColor = ColorStateList.valueOf(Color.parseColor("#475569"))
+                textSize = 11f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dpToPx(10), dpToPx(2), dpToPx(10), dpToPx(2))
+                setOnClickListener {
+                    hideItem(item)
+                }
+            }
+
             val deleteBtn = MaterialButton(
                 this,
                 null,
@@ -518,20 +614,50 @@ class MainActivity : AppCompatActivity() {
             ).apply {
                 text = "Trash"
                 setTextColor(Color.parseColor("#F87171"))
-                strokeColor = android.content.res.ColorStateList.valueOf(Color.parseColor("#7F1D1D"))
-                textSize = 12f
+                strokeColor = ColorStateList.valueOf(Color.parseColor("#7F1D1D"))
+                textSize = 11f
                 minWidth = 0
                 minimumWidth = 0
-                setPadding(dpToPx(12), dpToPx(4), dpToPx(12), dpToPx(4))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dpToPx(6)
+                }
+                setPadding(dpToPx(10), dpToPx(2), dpToPx(10), dpToPx(2))
                 setOnClickListener {
                     moveItemsToTrash(listOf(item))
                 }
             }
 
             row.addView(infoCol)
+            row.addView(hideBtn)
             row.addView(deleteBtn)
             card.addView(row)
             filesContainer.addView(card)
+        }
+
+        if (hiddenCount > 0) {
+            val unhideBtn = MaterialButton(
+                this,
+                null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle
+            ).apply {
+                text = "Unhide ($hiddenCount Hidden Files)"
+                setTextColor(Color.parseColor("#38BDF8"))
+                strokeColor = ColorStateList.valueOf(Color.parseColor("#1E3A8A"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dpToPx(6)
+                    bottomMargin = dpToPx(8)
+                }
+                setOnClickListener {
+                    showUnhideDialog()
+                }
+            }
+            filesContainer.addView(unhideBtn)
         }
     }
 
