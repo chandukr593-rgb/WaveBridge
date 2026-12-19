@@ -106,14 +106,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val trashLauncher = registerForActivityResult(
+    private val deleteLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            Toast.makeText(this, "Recycle Bin (Trash) mein bhej diya gaya!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Permanent delete ho gaya!", Toast.LENGTH_SHORT).show()
             loadSavedFiles()
         } else {
-            Toast.makeText(this, "Trash cancel kiya gaya.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Delete cancel kiya gaya.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -149,6 +149,7 @@ class MainActivity : AppCompatActivity() {
         emptyListText = findViewById(R.id.emptyListText)
 
         versionText.text = "Version v${BuildConfig.VERSION_NAME}"
+        etFileName.setSelectAllOnFocus(true)
 
         btnPickGallery.setOnClickListener {
             pickGalleryVideoLauncher.launch(
@@ -198,10 +199,10 @@ class MainActivity : AppCompatActivity() {
         btnDeleteAll.setOnClickListener {
             if (currentItems.isNotEmpty()) {
                 MaterialAlertDialogBuilder(this)
-                    .setTitle("Sabhi Files Trash Karein?")
-                    .setMessage("Yeh ${currentItems.size} files aapke File Manager ke Recycle Bin (Trash) mein chali jayengi.")
-                    .setPositiveButton("Trash Karein") { _, _ ->
-                        moveItemsToTrash(currentItems)
+                    .setTitle("Sabhi Files Permanent Delete Karein?")
+                    .setMessage("Yeh ${currentItems.size} files phone se hamesha ke liye delete ho jayengi.")
+                    .setPositiveButton("Delete Karein") { _, _ ->
+                        deleteItemsPermanently(currentItems)
                     }
                     .setNegativeButton("Cancel", null)
                     .show()
@@ -381,7 +382,7 @@ class MainActivity : AppCompatActivity() {
             val cutoffMs = System.currentTimeMillis() - FOUR_DAYS_MILLIS
             val hiddenKeys = getHiddenKeys()
 
-            // 1. Audio MediaStore: WaveBridge folder + Download folder ki .wav/.m4a (Last 4 Days)
+            // 1. Audio MediaStore
             try {
                 val cols = mutableListOf(
                     MediaStore.MediaColumns._ID,
@@ -472,7 +473,7 @@ class MainActivity : AppCompatActivity() {
                 e.printStackTrace()
             }
 
-            // 2. Downloads MediaStore (Last 4 Days)
+            // 2. Downloads MediaStore
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
                     val cols = mutableListOf(
@@ -566,7 +567,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // 3. Direct Folder Scan (Chrome ke turant download kiye hue .m4a/.wav & WaveBridge folder ke liye)
+            // 3. Direct Folder Scan
             if (hasFullFileAccess()) {
                 try {
                     @Suppress("DEPRECATION")
@@ -700,7 +701,7 @@ class MainActivity : AppCompatActivity() {
                 null,
                 com.google.android.material.R.attr.materialButtonOutlinedStyle
             ).apply {
-                text = "Trash"
+                text = "Delete"
                 setTextColor(Color.parseColor("#F87171"))
                 strokeColor = ColorStateList.valueOf(Color.parseColor("#7F1D1D"))
                 textSize = 11f
@@ -714,7 +715,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 setPadding(dpToPx(10), dpToPx(2), dpToPx(10), dpToPx(2))
                 setOnClickListener {
-                    moveItemsToTrash(listOf(item))
+                    deleteItemsPermanently(listOf(item))
                 }
             }
 
@@ -749,19 +750,57 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun moveItemsToTrash(items: List<SavedAudioItem>) {
+    private fun deleteItemsPermanently(items: List<SavedAudioItem>) {
         if (items.isEmpty()) return
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (hasFullFileAccess()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                var deletedCount = 0
+                val pathsToScan = mutableListOf<String>()
+                for (item in items) {
+                    try {
+                        var deleted = false
+                        if (item.path.isNotEmpty()) {
+                            val f = File(item.path)
+                            deleted = if (f.exists()) f.delete() else true
+                            pathsToScan.add(item.path)
+                        }
+                        try {
+                            val rows = contentResolver.delete(item.uri, null, null)
+                            if (rows > 0) deleted = true
+                        } catch (_: Exception) {}
+                        if (deleted) deletedCount++
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+                if (pathsToScan.isNotEmpty()) {
+                    MediaScannerConnection.scanFile(
+                        this@MainActivity,
+                        pathsToScan.toTypedArray(),
+                        null,
+                        null
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "$deletedCount file permanent delete ho gayi!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    loadSavedFiles()
+                }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 val uris = items.map { it.uri }
-                val pendingIntent = MediaStore.createTrashRequest(contentResolver, uris, true)
-                trashLauncher.launch(
+                val pendingIntent = MediaStore.createDeleteRequest(contentResolver, uris)
+                deleteLauncher.launch(
                     IntentSenderRequest.Builder(pendingIntent.intentSender).build()
                 )
             } catch (e: Exception) {
                 e.printStackTrace()
-                Toast.makeText(this, "Trash karne mein dikkat aayi: ${e.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Delete karne mein dikkat aayi: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         } else {
             lifecycleScope.launch(Dispatchers.IO) {
@@ -772,7 +811,7 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Exception) {}
                 }
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@MainActivity, "Delete ho gaya!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Permanent delete ho gaya!", Toast.LENGTH_SHORT).show()
                     loadSavedFiles()
                 }
             }
@@ -783,7 +822,7 @@ class MainActivity : AppCompatActivity() {
         return (dp * resources.displayMetrics.density).toInt()
     }
 
-    // ================= EXTRACT -> INLINE 1-LINE NAME BOX -> SAVE =================
+    // ================= EXTRACT -> INLINE 1-LINE NAME BOX (AUTO-SELECTED) -> SAVE =================
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("video/") == true) {
@@ -844,10 +883,14 @@ class MainActivity : AppCompatActivity() {
 
                     statusText.text = "Naam badalna ho toh badlein, warna Save dabayein:"
                     etFileName.setText("Audio")
-                    etFileName.setSelection(etFileName.text.length)
                     tvLockedSuffix.text = "Last mein apne aap judega: _${pendingLockedDateTime}.m4a"
                     btnPickGallery.visibility = View.GONE
                     saveNameSection.visibility = View.VISIBLE
+
+                    etFileName.post {
+                        etFileName.requestFocus()
+                        etFileName.selectAll()
+                    }
                 } else {
                     statusText.text = "Is video mein audio nahi mila ya convert fail ho gaya."
                 }
