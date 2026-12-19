@@ -4,16 +4,33 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Video Box (Cyan) -->
     <path
         android:fillColor="#38BDF8"
-        android:pathData="M30,38 L30,70 L52,54 Z" />
+        android:pathData="M25,34 h26 a4,4 0 0,1 4,4 v24 a4,4 0 0,1 -4,4 h-26 a4,4 0 0,1 -4,-4 v-24 a4,4 0 0,1 4,-4 z" />
+
+    <!-- Play Triangle inside Video Box -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M34,42 L34,58 L46,50 Z" />
+
+    <!-- Convert Arrow (White) -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M59,36 L67,36 L67,32 L76,40 L67,48 L67,44 L59,44 Z" />
+
+    <!-- Music Note Heads (Gold) -->
     <path
         android:fillColor="#FACC15"
-        android:pathData="M56,44 h4 a2,2 0 0,1 2,2 v16 a2,2 0 0,1 -2,2 h-4 a2,2 0 0,1 -2,-2 v-16 a2,2 0 0,1 2,-2 z" />
+        android:pathData="M56,74 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
     <path
         android:fillColor="#FACC15"
-        android:pathData="M65,34 h4 a2,2 0 0,1 2,2 v36 a2,2 0 0,1 -2,2 h-4 a2,2 0 0,1 -2,-2 v-36 a2,2 0 0,1 2,-2 z" />
+        android:pathData="M74,70 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
+
+    <!-- Music Note Stems & Beam (Gold) -->
     <path
-        android:fillColor="#38BDF8"
-        android:pathData="M74,40 h4 a2,2 0 0,1 2,2 v24 a2,2 0 0,1 -2,2 h-4 a2,2 0 0,1 -2,-2 v-24 a2,2 0 0,1 2,-2 z" />
+        android:fillColor="#FACC15"
+        android:pathData="M65,52 L86,47 L86,70 L81,70 L81,54 L68,57 L68,74 L63,74 L63,52 Z" />
+
 </vector>
